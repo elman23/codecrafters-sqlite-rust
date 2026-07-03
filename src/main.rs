@@ -1,7 +1,13 @@
 use anyhow::{Result, bail};
 use core::num;
+use header::Header;
 use std::fs::File;
 use std::io::{SeekFrom, prelude::*};
+mod header;
+mod schema_row;
+mod utils;
+mod value;
+use schema_row::parse_schema_page;
 
 fn main() -> Result<()> {
     // Parse arguments
@@ -17,12 +23,11 @@ fn main() -> Result<()> {
     match command.as_str() {
         ".dbinfo" => {
             let mut file = File::open(&args[1])?;
-            let mut header = [0; 100];
-            file.read_exact(&mut header)?;
+            let mut header_bytes = [0; 100];
+            file.read_exact(&mut header_bytes)?;
 
-            // The page size is stored at the 16th byte offset, using 2 bytes in big-endian order
-            let page_size = u16::from_be_bytes([header[16], header[17]]);
-
+            let header = Header::new(header_bytes);
+            let page_size = header.page_size();
             println!("database page size: {}", page_size);
 
             let mut number_of_cells = [0; 2];
@@ -31,6 +36,26 @@ fn main() -> Result<()> {
             let number_of_cells = u16::from_be_bytes(number_of_cells);
 
             println!("number of tables: {}", number_of_cells);
+        }
+        ".tables" => {
+            let mut file = File::open(&args[1])?;
+            let mut header_bytes = [0u8; 100];
+            file.read_exact(&mut header_bytes)?;
+            let header = Header::new(header_bytes);
+
+            assert!(header.is_valid_magic(), "not a valid SQLite file");
+            let page_size = header.page_size() as usize;
+
+            // Re-read the whole first page (header included) from the start of the file
+            let mut page = vec![0u8; page_size];
+            file.rewind()?; // or seek back to 0
+            file.read_exact(&mut page)?;
+
+            let rows = parse_schema_page(&page);
+            for row in rows {
+                // println!("{}: {} -> {:?}", row.row_type(), row.name(), row.sql());
+                print!("{} ", row.name());
+            }
         }
         _ => bail!("Missing or invalid command passed: {}", command),
     }
