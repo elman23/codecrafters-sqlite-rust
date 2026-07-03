@@ -1,6 +1,7 @@
 use crate::utils::{parse_record, read_varint};
 use crate::value::Value;
 
+#[allow(dead_code)]
 pub struct SchemaRow {
     row_type: String,
     name: String,
@@ -9,6 +10,7 @@ pub struct SchemaRow {
     sql: Option<String>,
 }
 
+#[allow(dead_code)]
 impl SchemaRow {
     pub fn row_type(&self) -> &str {
         &self.row_type

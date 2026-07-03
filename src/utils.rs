@@ -1,4 +1,6 @@
-use crate::value::Value;
+use crate::{schema_row::SchemaRow, value::Value};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 
 pub fn read_varint(buf: &[u8]) -> (i64, usize) {
     let mut result: i64 = 0;
@@ -86,4 +88,69 @@ pub fn parse_record(record: &[u8]) -> Vec<Value> {
         body_pos += size;
     }
     values
+}
+
+fn find_rootpage(rows: &[SchemaRow], table_name: &str) -> Option<i64> {
+    rows.iter()
+        .find(|r| r.row_type() == "table" && r.name() == table_name)
+        .map(|r| r.rootpage())
+}
+
+fn read_page(file: &mut File, page_num: u32, page_size: usize) -> std::io::Result<Vec<u8>> {
+    let offset = (page_num as u64 - 1) * page_size as u64; // pages are 1-indexed
+    let mut buf = vec![0u8; page_size];
+    file.seek(std::io::SeekFrom::Start(offset))?;
+    file.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+fn count_rows(file: &mut File, page_num: u32, page_size: usize) -> std::io::Result<u64> {
+    let page = read_page(file, page_num, page_size)?;
+    let is_page1 = page_num == 1;
+    let base = if is_page1 { 100 } else { 0 };
+
+    let page_type = page[base];
+    let num_cells = u16::from_be_bytes(page[base + 3..base + 5].try_into().unwrap()) as usize;
+
+    match page_type {
+        0x0D => {
+            // table leaf: each cell is one row
+            Ok(num_cells as u64)
+        }
+        0x05 => {
+            // table interior: recurse into every child, plus the right-most pointer
+            let header_size = 12;
+            let cell_ptr_start = base + header_size;
+
+            let mut total = 0u64;
+            for i in 0..num_cells {
+                let ptr_offset = cell_ptr_start + i * 2;
+                let cell_offset =
+                    u16::from_be_bytes(page[ptr_offset..ptr_offset + 2].try_into().unwrap())
+                        as usize;
+                // interior cell: first 4 bytes = child page number, then a varint rowid (ignored)
+                let child_page =
+                    u32::from_be_bytes(page[cell_offset..cell_offset + 4].try_into().unwrap());
+                total += count_rows(file, child_page, page_size)?;
+            }
+
+            // right-most pointer, at offset 8 in the page header
+            let right_most = u32::from_be_bytes(page[base + 8..base + 12].try_into().unwrap());
+            total += count_rows(file, right_most, page_size)?;
+
+            Ok(total)
+        }
+        other => panic!("unexpected page type in table btree: {other:#x}"),
+    }
+}
+
+pub fn table_count(
+    file: &mut File,
+    page_size: usize,
+    rows: &[SchemaRow],
+    table_name: &str,
+) -> std::io::Result<u64> {
+    let rootpage =
+        find_rootpage(rows, table_name).unwrap_or_else(|| panic!("no such table: {table_name}"));
+    count_rows(file, rootpage as u32, page_size)
 }
