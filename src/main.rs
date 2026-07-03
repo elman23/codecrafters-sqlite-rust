@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
+use core::num;
 use std::fs::File;
-use std::io::prelude::*;
+use std::io::{SeekFrom, prelude::*};
 
 fn main() -> Result<()> {
     // Parse arguments
@@ -23,6 +24,13 @@ fn main() -> Result<()> {
             let page_size = u16::from_be_bytes([header[16], header[17]]);
 
             println!("database page size: {}", page_size);
+
+            let mut number_of_cells = [0; 2];
+            file.seek(SeekFrom::Start(103))?;
+            file.read_exact(&mut number_of_cells)?;
+            let number_of_cells = u16::from_be_bytes(number_of_cells);
+
+            println!("number of tables: {}", number_of_cells);
         }
         _ => bail!("Missing or invalid command passed: {}", command),
     }
