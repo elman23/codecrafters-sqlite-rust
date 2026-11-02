@@ -125,3 +125,39 @@ pub fn get_column_index(schema_rows: &[SchemaRow], table_name: &str, column_name
 
     panic!("no such column: {column_name} in table {table_name}");
 }
+
+pub fn get_column_indices(
+    schema_rows: &[SchemaRow],
+    table_name: &str,
+    column_names: &[&str],
+) -> Vec<usize> {
+    let schema_row = schema_rows
+        .iter()
+        .find(|r| r.row_type() == "table" && r.name() == table_name)
+        .unwrap_or_else(|| panic!("no such table: {table_name}"));
+
+    let sql = schema_row.sql();
+    let start = sql.find('(').unwrap() + 1;
+    let end = sql.rfind(')').unwrap();
+    let columns_def = &sql[start..end];
+
+    let table_columns: Vec<String> = columns_def
+        .split(',')
+        .map(|col_def| {
+            let trimmed = col_def.trim();
+            let col_parts: Vec<&str> = trimmed.split_ascii_whitespace().collect();
+            col_parts[0].to_lowercase()
+        })
+        .collect();
+
+    column_names
+        .iter()
+        .map(|col_name| {
+            let target = col_name.to_lowercase();
+            table_columns
+                .iter()
+                .position(|c| c == &target)
+                .unwrap_or_else(|| panic!("no such column: {col_name} in table {table_name}"))
+        })
+        .collect()
+}

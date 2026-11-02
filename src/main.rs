@@ -24,49 +24,61 @@ fn main() -> Result<()> {
     let command = &args[2];
     match command.as_str() {
         cmd if cmd.to_lowercase().starts_with("select") => {
-            let tokens: Vec<&str> = command.split_ascii_whitespace().collect();
-            // Esempio base di parsing: SELECT <column> FROM <table_name>
-            let target_column = tokens.get(1).unwrap_or(&"").to_lowercase();
-            let table_name = tokens.last().unwrap().to_string();
+            // Esempio rudimentale per separare le colonne dalla tabella nel comando
+            // (es. "SELECT id, name FROM apples")
+            let upper_cmd = command.to_uppercase();
+            let select_pos = 6; // lunghezza di "SELECT"
+            let from_pos = upper_cmd.find(" FROM ").expect("manca la clausola FROM");
+
+            let columns_part = &command[select_pos..from_pos].trim();
+            let table_name = command[from_pos + 6..].trim().to_string();
 
             let mut header_bytes = [0u8; 100];
             file.read_exact(&mut header_bytes)?;
             let header = Header::new(header_bytes);
 
-            assert!(header.is_valid_magic(), "not a valid SQLite file");
+            assert!(header.is_valid_magic(), "non è un file SQLite valido");
             let page_size = header.page_size();
 
             let mut page = vec![0u8; page_size];
             file.rewind()?;
-            file.read_exact(&mut page)?;
+            file.read_exact(&mut page)?; // <-- Modificato da &page a &mut page
 
             let rows = parse_schema_page(&page);
 
-            if target_column == "count(*)" {
+            if columns_part.eq_ignore_ascii_case("count(*)") {
                 let count = utils::table_count(&mut file, page_size, &rows, &table_name)?;
                 println!("{count}");
             } else {
-                // 1. Trova la root page della tabella
+                // Dividiamo le colonne richieste in base alla virgola
+                let target_columns: Vec<&str> = columns_part.split(',').map(|s| s.trim()).collect();
+
                 let rootpage = utils::find_rootpage(&rows, &table_name)
                     .unwrap_or_else(|| panic!("no such table: {table_name}"));
 
-                // 2. Trova l'indice numerico della colonna richiesta
-                let col_index = schema_row::get_column_index(&rows, &table_name, &target_column);
+                // 1. Otteniamo gli indici di tutte le colonne richieste
+                let col_indices =
+                    schema_row::get_column_indices(&rows, &table_name, &target_columns);
 
-                // 3. Recupera tutte le righe della tabella come vettori di Value
+                // 2. Recuperiamo tutte le righe della tabella
                 let table_rows = utils::fetch_table_rows(&mut file, rootpage as u32, page_size)?;
 
-                // 4. Stampa il valore della colonna per ogni riga
+                // 3. Per ogni riga, estraiamo e stampiamo i valori delle colonne richieste
                 for row in table_rows {
-                    if let Some(val) = row.get(col_index) {
-                        match val {
-                            value::Value::Text(s) => println!("{s}"),
-                            value::Value::Int(i) => println!("{i}"),
-                            value::Value::Float(f) => println!("{f}"),
-                            value::Value::Null => println!("NULL"),
-                            value::Value::Blob(b) => println!("{:?}", b),
-                        }
-                    }
+                    let values_to_print: Vec<String> = col_indices
+                        .iter()
+                        .map(|&idx| match row.get(idx) {
+                            Some(value::Value::Text(s)) => s.clone(),
+                            Some(value::Value::Int(i)) => i.to_string(),
+                            Some(value::Value::Float(f)) => f.to_string(),
+                            Some(value::Value::Null) => "NULL".to_string(),
+                            Some(value::Value::Blob(b)) => format!("{:?}", b),
+                            None => "".to_string(),
+                        })
+                        .collect();
+
+                    // Di solito nelle sfide SQLite i campi multipli sono separati da '|'
+                    println!("{}", values_to_print.join("|"));
                 }
             }
         }
