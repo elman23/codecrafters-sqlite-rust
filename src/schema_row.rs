@@ -102,7 +102,6 @@ fn values_to_schema_row(values: Vec<Value>) -> SchemaRow {
     }
 }
 
-// In un modulo appropriato o direttamente in main.rs
 pub fn get_column_index(schema_rows: &[SchemaRow], table_name: &str, column_name: &str) -> usize {
     let schema_row = schema_rows
         .iter()
