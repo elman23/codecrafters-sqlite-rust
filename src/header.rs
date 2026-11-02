@@ -31,9 +31,9 @@ impl Header {
     pub fn is_valid_magic(&self) -> bool {
         &self.magic_string == b"SQLite format 3\0"
     }
-    pub fn page_size(&self) -> u32 {
+    pub fn page_size(&self) -> usize {
         let raw = u16::from_be_bytes(self.page_size);
-        if raw == 1 { 65536 } else { raw as u32 }
+        if raw == 1 { 65536 } else { raw as usize }
     }
     pub fn reserved(&self) -> &[u8] {
         &self.reserved

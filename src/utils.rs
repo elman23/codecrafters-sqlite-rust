@@ -1,6 +1,6 @@
 use crate::{schema_row::SchemaRow, value::Value};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 
 pub fn read_varint(buf: &[u8]) -> (i64, usize) {
     let mut result: i64 = 0;
@@ -90,7 +90,7 @@ pub fn parse_record(record: &[u8]) -> Vec<Value> {
     values
 }
 
-fn find_rootpage(rows: &[SchemaRow], table_name: &str) -> Option<i64> {
+pub fn find_rootpage(rows: &[SchemaRow], table_name: &str) -> Option<i64> {
     rows.iter()
         .find(|r| r.row_type() == "table" && r.name() == table_name)
         .map(|r| r.rootpage())
@@ -153,4 +153,65 @@ pub fn table_count(
     let rootpage =
         find_rootpage(rows, table_name).unwrap_or_else(|| panic!("no such table: {table_name}"));
     count_rows(file, rootpage as u32, page_size)
+}
+
+pub fn fetch_table_rows(
+    file: &mut File,
+    page_num: u32,
+    page_size: usize,
+) -> std::io::Result<Vec<Vec<Value>>> {
+    let page = read_page(file, page_num, page_size)?;
+    let is_page1 = page_num == 1;
+    let base = if is_page1 { 100 } else { 0 };
+
+    let page_type = page[base];
+    let num_cells = u16::from_be_bytes(page[base + 3..base + 5].try_into().unwrap()) as usize;
+
+    let mut rows = Vec::new();
+
+    match page_type {
+        0x0D => {
+            // Tabella foglia (Table Leaf Page): ogni cella contiene un record
+            let cell_ptr_start = base + 8;
+            for i in 0..num_cells {
+                let ptr_offset = cell_ptr_start + i * 2;
+                let cell_offset =
+                    u16::from_be_bytes(page[ptr_offset..ptr_offset + 2].try_into().unwrap())
+                        as usize;
+
+                let cell = &page[cell_offset..];
+                let (payload_len, n1) = read_varint(cell);
+                let (_rowid, n2) = read_varint(&cell[n1..]);
+                let payload_start = n1 + n2;
+                let payload = &cell[payload_start..payload_start + payload_len as usize];
+
+                // Analizziamo il record usando parse_record già esistente
+                let values = parse_record(payload);
+                rows.push(values);
+            }
+        }
+        0x05 => {
+            // Tabella interna (Table Interior Page): ricorsione sui figli
+            let header_size = 12;
+            let cell_ptr_start = base + header_size;
+            for i in 0..num_cells {
+                let ptr_offset = cell_ptr_start + i * 2;
+                let cell_offset =
+                    u16::from_be_bytes(page[ptr_offset..ptr_offset + 2].try_into().unwrap())
+                        as usize;
+                let child_page =
+                    u32::from_be_bytes(page[cell_offset..cell_offset + 4].try_into().unwrap());
+
+                let mut child_rows = fetch_table_rows(file, child_page, page_size)?;
+                rows.append(&mut child_rows);
+            }
+            // Puntatore più a destra (right-most pointer)
+            let right_most = u32::from_be_bytes(page[base + 8..base + 12].try_into().unwrap());
+            let mut right_rows = fetch_table_rows(file, right_most, page_size)?;
+            rows.append(&mut right_rows);
+        }
+        other => panic!("unexpected page type in table btree: {other:#x}"),
+    }
+
+    Ok(rows)
 }
