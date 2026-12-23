@@ -7,6 +7,7 @@ mod header;
 mod schema_row;
 mod utils;
 mod value;
+mod where_clause;
 use schema_row::parse_schema_page;
 
 fn main() -> Result<()> {
@@ -31,7 +32,18 @@ fn main() -> Result<()> {
             let from_pos = upper_cmd.find(" FROM ").expect("manca la clausola FROM");
 
             let columns_part = &command[select_pos..from_pos].trim();
-            let table_name = command[from_pos + 6..].trim().to_string();
+            let remaining = command[from_pos + 6..].trim();
+            let upper_remaining = remaining.to_uppercase();
+            let (table_name, where_part) = if let Some(where_pos) = upper_remaining.find(" WHERE ")
+            {
+                (
+                    remaining[..where_pos].trim(),
+                    Some(remaining[where_pos + 7..].trim()),
+                )
+            } else {
+                (remaining, None)
+            };
+            //let table_name = command[from_pos + 6..].trim().to_string();
 
             let mut header_bytes = [0u8; 100];
             file.read_exact(&mut header_bytes)?;
@@ -60,8 +72,25 @@ fn main() -> Result<()> {
                 let col_indices =
                     schema_row::get_column_indices(&rows, &table_name, &target_columns);
 
+                //let where_part = utils::extract_where_part(command);
+
                 // 2. Recuperiamo tutte le righe della tabella
-                let table_rows = utils::fetch_table_rows(&mut file, rootpage as u32, page_size)?;
+                //let table_rows = utils::fetch_table_rows(&mut file, rootpage as u32, page_size)?;
+                let table_rows = if let Some(where_part) = where_part {
+                    let mut clause =
+                        utils::parse_where_clause(where_part).expect("invalid WHERE clause");
+
+                    let where_columns = [clause.column_name.as_str()];
+
+                    let where_indices =
+                        schema_row::get_column_indices(&rows, &table_name, &where_columns);
+
+                    clause.column_index = where_indices[0];
+
+                    utils::fetch_table_rows_where(&mut file, rootpage as u32, page_size, &clause)?
+                } else {
+                    utils::fetch_table_rows(&mut file, rootpage as u32, page_size)?
+                };
 
                 // 3. Per ogni riga, estraiamo e stampiamo i valori delle colonne richieste
                 for row in table_rows {

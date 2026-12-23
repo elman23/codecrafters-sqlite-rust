@@ -1,4 +1,5 @@
-use crate::{schema_row::SchemaRow, value::Value};
+use crate::where_clause::WhereClause;
+use crate::{schema_row::SchemaRow, value::Value, where_clause::CompareOp};
 use std::fs::File;
 use std::io::{Read, Seek};
 
@@ -214,4 +215,89 @@ pub fn fetch_table_rows(
     }
 
     Ok(rows)
+}
+
+fn matches_where(row: &[Value], clause: &WhereClause) -> bool {
+    let Some(column_value) = row.get(clause.column_index) else {
+        return false;
+    };
+    match (column_value, &clause.value) {
+        (Value::Int(a), Value::Int(b)) => compare_values(*a, *b, &clause.operator),
+        (Value::Float(a), Value::Float(b)) => compare_values(*a, *b, &clause.operator),
+        (Value::Text(a), Value::Text(b)) => compare_values(a, b, &clause.operator),
+        _ => false,
+    }
+}
+
+fn compare_values<T: PartialOrd + PartialEq>(a: T, b: T, op: &CompareOp) -> bool {
+    match op {
+        CompareOp::Eq => a == b,
+        CompareOp::Ne => a != b,
+        CompareOp::Gt => a > b,
+        CompareOp::Ge => a >= b,
+        CompareOp::Lt => a < b,
+        CompareOp::Le => a <= b,
+    }
+}
+
+pub fn fetch_table_rows_where(
+    file: &mut File,
+    page_num: u32,
+    page_size: usize,
+    clause: &WhereClause,
+) -> std::io::Result<Vec<Vec<Value>>> {
+    let rows = fetch_table_rows(file, page_num, page_size)?;
+
+    let filtered_rows = rows
+        .into_iter()
+        .filter(|row| matches_where(row, clause))
+        .collect();
+
+    Ok(filtered_rows)
+}
+
+pub fn parse_where_clause(where_part: &str) -> Option<WhereClause> {
+    let operators = [">=", "<=", "!=", "=", ">", "<"];
+
+    for op in operators {
+        if let Some((column, value)) = where_part.split_once(op) {
+            let column = column.trim().to_string();
+            let value = value.trim();
+
+            let value = if value.starts_with('\'') && value.ends_with('\'') {
+                Value::Text(value[1..value.len() - 1].to_string())
+            } else if let Ok(i) = value.parse::<i64>() {
+                Value::Int(i)
+            } else if let Ok(f) = value.parse::<f64>() {
+                Value::Float(f)
+            } else {
+                Value::Text(value.to_string())
+            };
+
+            let operator = match op {
+                "=" => CompareOp::Eq,
+                "!=" => CompareOp::Ne,
+                ">" => CompareOp::Gt,
+                ">=" => CompareOp::Ge,
+                "<" => CompareOp::Lt,
+                "<=" => CompareOp::Le,
+                _ => return None,
+            };
+
+            return Some(WhereClause {
+                column_index: 0,
+                column_name: column,
+                operator,
+                value,
+            });
+        }
+    }
+
+    None
+}
+
+pub fn extract_where_part(query: &str) -> Option<&str> {
+    let upper = query.to_uppercase();
+
+    upper.find(" WHERE").map(|pos| query[pos + 7..].trim())
 }
