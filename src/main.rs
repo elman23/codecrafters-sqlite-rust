@@ -86,7 +86,33 @@ fn main() -> Result<()> {
 
                     clause.column_index = where_indices[0];
 
-                    utils::fetch_table_rows_where(&mut file, rootpage as u32, page_size, &clause)?
+                    //utils::fetch_table_rows_where(&mut file, rootpage as u32, page_size, &clause)?
+
+                    match (&clause.value, &clause.operator) {
+                        (value::Value::Text(target), where_clause::CompareOp::Eq) => {
+                            match utils::find_index(&rows, table_name, &clause.column_name) {
+                                Some(index_root) => utils::fetch_rows_by_index(
+                                    &mut file,
+                                    index_root,
+                                    rootpage as u32,
+                                    page_size,
+                                    target,
+                                )?,
+                                None => utils::fetch_table_rows_where(
+                                    &mut file,
+                                    rootpage as u32,
+                                    page_size,
+                                    &clause,
+                                )?,
+                            }
+                        }
+                        _ => utils::fetch_table_rows_where(
+                            &mut file,
+                            rootpage as u32,
+                            page_size,
+                            &clause,
+                        )?,
+                    }
                 } else {
                     utils::fetch_table_rows(&mut file, rootpage as u32, page_size)?
                 };

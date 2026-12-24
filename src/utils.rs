@@ -521,3 +521,199 @@ pub fn parse_where_clause(where_part: &str) -> Option<WhereClause> {
 
 //     upper.find(" WHERE").map(|pos| query[pos + 7..].trim())
 // }
+
+/// Returns the root page of an index whose first column is `column`.
+pub fn find_index(rows: &[SchemaRow], table: &str, column: &str) -> Option<u32> {
+    let quotes = |c: char| c.is_whitespace() || matches!(c, '"' | '`' | '[' | ']' | '\\');
+
+    rows.iter()
+        .filter(|r| r.row_type() == "index")
+        .find(|r| {
+            let sql = format!("{:?}", r.sql())
+                .replace("\\n", " ")
+                .replace("\\t", " ")
+                .replace("\\r", " ")
+                .to_lowercase();
+            let Some((_, target)) = sql.split_once(" on ") else {
+                return false;
+            };
+            let Some((tbl, cols)) = target.split_once('(') else {
+                return false;
+            };
+            let first = cols.split([',', ')']).next().unwrap_or("");
+
+            tbl.trim_matches(quotes).eq_ignore_ascii_case(table)
+                && first.trim_matches(quotes).eq_ignore_ascii_case(column)
+        })
+        .map(|r| r.rootpage() as u32)
+}
+
+/// Reads a cell's payload, following overflow pages if needed.
+fn read_payload(
+    file: &mut File,
+    cell: &[u8],
+    len: usize,
+    max_local: usize,
+    page_size: usize,
+) -> std::io::Result<Vec<u8>> {
+    let min_local = (page_size - 12) * 32 / 255 - 23;
+    let local = if len <= max_local {
+        len
+    } else {
+        let k = min_local + (len - min_local) % (page_size - 4);
+        if k <= max_local { k } else { min_local }
+    };
+
+    let mut payload = cell[..local].to_vec();
+    if len > local {
+        let mut next = u32::from_be_bytes(cell[local..local + 4].try_into().unwrap());
+        while next != 0 && payload.len() < len {
+            let page = read_page(file, next, page_size)?;
+            next = u32::from_be_bytes(page[..4].try_into().unwrap());
+            let n = (len - payload.len()).min(page_size - 4);
+            payload.extend_from_slice(&page[4..4 + n]);
+        }
+    }
+    Ok(payload)
+}
+
+fn cell_offset(page: &[u8], pointers: usize, i: usize) -> usize {
+    let p = pointers + i * 2;
+    u16::from_be_bytes([page[p], page[p + 1]]) as usize
+}
+
+fn be_u32(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes(bytes[..4].try_into().unwrap())
+}
+
+/// Collects the rowids of all index entries equal to `target`.
+fn search_index(
+    file: &mut File,
+    page_num: u32,
+    page_size: usize,
+    target: &str,
+    rowids: &mut Vec<i64>,
+) -> std::io::Result<()> {
+    use std::cmp::Ordering;
+
+    let page = read_page(file, page_num, page_size)?;
+    let interior = match page[0] {
+        0x02 => true,
+        0x0A => false,
+        other => panic!("unexpected page type in index btree: {other:#x}"),
+    };
+    let num_cells = u16::from_be_bytes([page[3], page[4]]) as usize;
+    let pointers = if interior { 12 } else { 8 };
+    let max_local = (page_size - 12) * 64 / 255 - 23;
+
+    for i in 0..num_cells {
+        let mut pos = cell_offset(&page, pointers, i);
+        let child = if interior {
+            pos += 4;
+            Some(be_u32(&page[pos - 4..]))
+        } else {
+            None
+        };
+
+        let (len, n) = read_varint(&page[pos..]);
+        let payload = read_payload(file, &page[pos + n..], len as usize, max_local, page_size)?;
+        let record = parse_record(&payload);
+
+        // SQLite sorts NULLs and numbers before text, and blobs after it.
+        let order = match &record[0] {
+            Value::Text(s) => s.as_str().cmp(target),
+            Value::Blob(_) => Ordering::Greater,
+            _ => Ordering::Less,
+        };
+
+        if order == Ordering::Less {
+            continue;
+        }
+        // The left child can hold matches when this key is >= target.
+        if let Some(child) = child {
+            search_index(file, child, page_size, target, rowids)?;
+        }
+        if order == Ordering::Greater {
+            return Ok(());
+        }
+        if let Some(Value::Int(rowid)) = record.last() {
+            rowids.push(*rowid);
+        }
+    }
+
+    if interior {
+        search_index(file, be_u32(&page[8..]), page_size, target, rowids)?;
+    }
+    Ok(())
+}
+
+/// Walks the table B-tree straight to one rowid.
+fn fetch_row_by_rowid(
+    file: &mut File,
+    mut page_num: u32,
+    page_size: usize,
+    wanted: i64,
+) -> std::io::Result<Option<Vec<Value>>> {
+    loop {
+        let page = read_page(file, page_num, page_size)?;
+        let base = if page_num == 1 { 100 } else { 0 };
+        let num_cells = u16::from_be_bytes([page[base + 3], page[base + 4]]) as usize;
+
+        match page[base] {
+            0x05 => {
+                page_num = be_u32(&page[base + 8..]); // right-most child
+                for i in 0..num_cells {
+                    let pos = cell_offset(&page, base + 12, i);
+                    let (key, _) = read_varint(&page[pos + 4..]);
+                    if wanted <= key {
+                        page_num = be_u32(&page[pos..]);
+                        break;
+                    }
+                }
+            }
+            0x0D => {
+                for i in 0..num_cells {
+                    let pos = cell_offset(&page, base + 8, i);
+                    let (len, n1) = read_varint(&page[pos..]);
+                    let (rowid, n2) = read_varint(&page[pos + n1..]);
+                    if rowid != wanted {
+                        continue;
+                    }
+                    let start = pos + n1 + n2;
+                    let payload = read_payload(
+                        file,
+                        &page[start..],
+                        len as usize,
+                        page_size - 35,
+                        page_size,
+                    )?;
+                    let mut values = parse_record(&payload);
+                    if let Some(first @ Value::Null) = values.first_mut() {
+                        *first = Value::Int(rowid);
+                    }
+                    values.insert(0, Value::Int(rowid));
+                    return Ok(Some(values));
+                }
+                return Ok(None);
+            }
+            other => panic!("unexpected page type in table btree: {other:#x}"),
+        }
+    }
+}
+
+pub fn fetch_rows_by_index(
+    file: &mut File,
+    index_root: u32,
+    table_root: u32,
+    page_size: usize,
+    target: &str,
+) -> std::io::Result<Vec<Vec<Value>>> {
+    let mut rowids = Vec::new();
+    search_index(file, index_root, page_size, target, &mut rowids)?;
+
+    let mut rows = Vec::with_capacity(rowids.len());
+    for rowid in rowids {
+        rows.extend(fetch_row_by_rowid(file, table_root, page_size, rowid)?);
+    }
+    Ok(rows)
+}
