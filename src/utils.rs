@@ -460,15 +460,15 @@ pub fn fetch_table_rows_where(
     //     clause.column_name,
     //     clause.column_index
     // );
-    if let Some(row) = rows.first() {
-        for (i, v) in row.iter().enumerate() {
-            match v {
-                Value::Text(s) => eprintln!("DEBUG [{i}] text {s:?}"),
-                Value::Int(n) => eprintln!("DEBUG [{i}] int {n}"),
-                _ => eprintln!("DEBUG [{i}] other"),
-            }
-        }
-    }
+    // if let Some(row) = rows.first() {
+    //     for (i, v) in row.iter().enumerate() {
+    //         match v {
+    //             Value::Text(s) => eprintln!("DEBUG [{i}] text {s:?}"),
+    //             Value::Int(n) => eprintln!("DEBUG [{i}] int {n}"),
+    //             _ => eprintln!("DEBUG [{i}] other"),
+    //         }
+    //     }
+    // }
 
     Ok(rows
         .into_iter()
