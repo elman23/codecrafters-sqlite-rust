@@ -13,3 +13,5 @@ target/
 *.pdb
 
 .DS_Store
+
+.vscode/

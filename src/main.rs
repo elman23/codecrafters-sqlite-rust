@@ -2,7 +2,6 @@ use anyhow::{Result, bail};
 use header::Header;
 use std::fs::File;
 use std::io::{SeekFrom, prelude::*};
-use utils::table_count;
 mod header;
 mod schema_row;
 mod utils;

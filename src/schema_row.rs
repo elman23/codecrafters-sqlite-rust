@@ -102,29 +102,29 @@ fn values_to_schema_row(values: Vec<Value>) -> SchemaRow {
     }
 }
 
-pub fn get_column_index(schema_rows: &[SchemaRow], table_name: &str, column_name: &str) -> usize {
-    let schema_row = schema_rows
-        .iter()
-        .find(|r| r.row_type() == "table" && r.name() == table_name)
-        .unwrap_or_else(|| panic!("no such table: {table_name}"));
+// pub fn get_column_index(schema_rows: &[SchemaRow], table_name: &str, column_name: &str) -> usize {
+//     let schema_row = schema_rows
+//         .iter()
+//         .find(|r| r.row_type() == "table" && r.name() == table_name)
+//         .unwrap_or_else(|| panic!("no such table: {table_name}"));
 
-    let sql = schema_row.sql();
-    // Estraiamo la parte tra parentesi tonde della definizione CREATE TABLE
-    let start = sql.find('(').unwrap() + 1;
-    let end = sql.rfind(')').unwrap();
-    let columns_def = &sql[start..end];
+//     let sql = schema_row.sql();
+//     // Estraiamo la parte tra parentesi tonde della definizione CREATE TABLE
+//     let start = sql.find('(').unwrap() + 1;
+//     let end = sql.rfind(')').unwrap();
+//     let columns_def = &sql[start..end];
 
-    // Dividiamo per virgola e cerchiamo il nome della colonna
-    for (index, col_def) in columns_def.split(',').enumerate() {
-        let trimmed = col_def.trim();
-        let col_parts: Vec<&str> = trimmed.split_ascii_whitespace().collect();
-        if col_parts[0].eq_ignore_ascii_case(column_name) {
-            return index;
-        }
-    }
+//     // Dividiamo per virgola e cerchiamo il nome della colonna
+//     for (index, col_def) in columns_def.split(',').enumerate() {
+//         let trimmed = col_def.trim();
+//         let col_parts: Vec<&str> = trimmed.split_ascii_whitespace().collect();
+//         if col_parts[0].eq_ignore_ascii_case(column_name) {
+//             return index;
+//         }
+//     }
 
-    panic!("no such column: {column_name} in table {table_name}");
-}
+//     panic!("no such column: {column_name} in table {table_name}");
+// }
 
 pub fn get_column_indices(
     schema_rows: &[SchemaRow],

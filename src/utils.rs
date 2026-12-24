@@ -296,8 +296,8 @@ pub fn parse_where_clause(where_part: &str) -> Option<WhereClause> {
     None
 }
 
-pub fn extract_where_part(query: &str) -> Option<&str> {
-    let upper = query.to_uppercase();
+// pub fn extract_where_part(query: &str) -> Option<&str> {
+//     let upper = query.to_uppercase();
 
-    upper.find(" WHERE").map(|pos| query[pos + 7..].trim())
-}
+//     upper.find(" WHERE").map(|pos| query[pos + 7..].trim())
+// }
